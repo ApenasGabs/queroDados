@@ -93,6 +93,95 @@ describe("parsers", () => {
         additionalType: "https://schema.org/Apartment",
       })
     ).toBe(false);
+    // Residential false-positive guards
+    expect(
+      isCommercialListing({
+        title: "Casa com terreno amplo de 400m²",
+        additionalType: "SingleFamilyResidence",
+      })
+    ).toBe(false);
+    expect(
+      isCommercialListing({
+        title: "Apartamento com escritório e varanda",
+        additionalType: "Apartment",
+      })
+    ).toBe(false);
+    expect(
+      detectPropertyType({
+        title: "Casa estilo loft com 3 quartos",
+        additionalType: "https://schema.org/House",
+      })
+    ).toBe("house");
+    expect(
+      detectPropertyType({
+        title: "Casa pronta, apto a financiar",
+      })
+    ).toBe("house");
+    expect(
+      detectPropertyType({
+        title: "Imóvel residencial",
+        additionalType: "SingleFamilyResidence",
+      })
+    ).toBe("house");
+    // Integrated rent commercial filter checks
+    expect(
+      normalizeOlxRawCard(
+        {
+          href: "https://sp.olx.com.br/grande-campinas/imoveis/sala-comercial-centro-123",
+          title: "Sala comercial no Centro",
+          priceText: "R$ 2.000",
+        },
+        { mode: "rent", minPrice: 1000, maxPrice: 4000 }
+      )
+    ).toBeNull();
+    expect(
+      parseGrupoZapJsonLd(
+        [
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              {
+                item: {
+                  name: "Sala/Conjunto para alugar em Centro, Campinas",
+                  additionalType: "https://schema.org/Place",
+                  url: "https://www.vivareal.com.br/imovel/sala-comercial-centro-id-1/",
+                  offers: { price: 2200 },
+                },
+              },
+              {
+                item: {
+                  name: "Apartamento para alugar em Centro, Campinas",
+                  additionalType: "https://schema.org/Apartment",
+                  url: "https://www.vivareal.com.br/imovel/apto-centro-id-2/",
+                  offers: { price: 2200 },
+                },
+              },
+            ],
+          },
+        ],
+        {},
+        { mode: "rent", minPrice: 1000, maxPrice: 4000 }
+      )
+    ).toHaveLength(1);
+    expect(
+      parseChavesNaMaoListings(
+        {
+          domCards: [
+            {
+              href: "https://www.chavesnamao.com.br/imovel/sala-comercial-sp-campinas/id-1/",
+              title: "Sala comercial para alugar no Cambuí",
+              priceText: "R$ 2.000",
+            },
+            {
+              href: "https://www.chavesnamao.com.br/imovel/kitnet-sp-campinas/id-2/",
+              title: "Kitnet para alugar no Centro",
+              priceText: "R$ 1.400",
+            },
+          ],
+        },
+        { mode: "rent", minPrice: 1000, maxPrice: 4000 }
+      ).map((x) => x.propertyType)
+    ).toEqual(["kitnet"]);
   });
 });
 

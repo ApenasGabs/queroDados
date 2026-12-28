@@ -130,6 +130,7 @@ function flattenJsonLdBlocks(ldBlocks) {
 function buildItem({
   canonicalUrl,
   originalUrl,
+  additionalType,
   title,
   street,
   neighborhood,
@@ -149,7 +150,11 @@ function buildItem({
   return {
     canonicalUrl,
     originalUrl,
-    propertyType: detectPropertyType({ title: title || "", url: canonicalUrl }),
+    propertyType: detectPropertyType({
+      title: title || "",
+      url: canonicalUrl,
+      additionalType: additionalType || "",
+    }),
     title: title || null,
     addressRaw: [street, neighborhood, `${city}, ${state}`]
       .filter(Boolean)
@@ -258,7 +263,8 @@ export function parseChavesNaMaoListings(
       buildItem({
         canonicalUrl,
         originalUrl: rawUrl || canonicalUrl,
-        title: (offer.name || extra.title || "").trim() || null,
+        additionalType: itemOffered["@type"] || "",
+        title,
         street,
         neighborhood,
         city,

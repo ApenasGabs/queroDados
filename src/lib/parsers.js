@@ -174,21 +174,35 @@ export function isBlockedPage(title = "", bodyText = "", status = 200) {
   );
 }
 
-const COMMERCIAL_RE =
-  /\b(sala\s*comercial|sala\s*\/\s*conjunto|im[oó]vel\s*comercial|ponto\s*comercial|pr[eé]dio\s*comercial|loja|galp[aã]o|barrac[aã]o|consult[oó]rio|escrit[oó]rio|terreno|lote|ch[aá]cara\s*comercial|garagem\s*comercial|sobreloja)\b/i;
+const STRONG_COMMERCIAL_RE =
+  /\b(sala\s*comercial|sala\s*\/\s*conjunto|im[oó]vel\s*comercial|ponto\s*comercial|pr[eé]dio\s*comercial|galp[aã]o|barrac[aã]o|garagem\s*comercial|sobreloja)\b/i;
+const LEADING_COMMERCIAL_RE =
+  /^\s*(terreno|lote|loja|consult[oó]rio|escrit[oó]rio|sala|sal[aã]o)\b/i;
+const COMMERCIAL_PURPOSE_RE =
+  /\bpara\s+(escrit[oó]rio|consult[oó]rio|loja|com[eé]rcio)\b/i;
+const RESIDENTIAL_TYPE_RE =
+  /(?:^|\/)(?:https?:\/\/)?(?:schema\.org\/)?(Apartment|House|SingleFamilyResidence|Residence)$/i;
+const PLACE_TYPE_RE = /(?:^|\/)(?:https?:\/\/)?(?:schema\.org\/)?Place$/i;
 
 const KITNET_RE =
   /\b(kitnet|kitinete|quitinete|conjugado|studio|loft|flat)\b/i;
 const APARTMENT_RE =
-  /\b(apartamento|apto|ap|cobertura|edif[ií]cio|ed\.?)\b/i;
+  /\b(apartamento|cobertura|edif[ií]cio)\b|\bapto\b(?!\s+(?:a|para|ao)\b)|\bed\s+(?=[a-z0-9]{3,})/i;
 const HOUSE_RE = /\b(casa|sobrado|village|vilage|resid[eê]ncia)\b/i;
 
 export function isCommercialListing({ title = "", url = "", additionalType = "" } = {}) {
-  const combined = `${title} ${url}`;
   if (/\/lancamentos\//i.test(url)) return true;
-  if (COMMERCIAL_RE.test(combined)) return true;
+  if (STRONG_COMMERCIAL_RE.test(title)) return true;
+  if (COMMERCIAL_PURPOSE_RE.test(title)) return true;
+
+  const trimmedType = String(additionalType || "").trim();
+  const isResidentialSchema = RESIDENTIAL_TYPE_RE.test(trimmedType);
+
+  if (LEADING_COMMERCIAL_RE.test(title) && !isResidentialSchema) return true;
+
+  const combined = `${title} ${url}`;
   if (
-    /schema\.org\/Place/i.test(additionalType) &&
+    PLACE_TYPE_RE.test(trimmedType) &&
     !KITNET_RE.test(combined) &&
     !APARTMENT_RE.test(combined) &&
     !HOUSE_RE.test(combined)
@@ -198,14 +212,31 @@ export function isCommercialListing({ title = "", url = "", additionalType = "" 
   return false;
 }
 
+function detectFromText(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (KITNET_RE.test(s) && !HOUSE_RE.test(s)) return "kitnet";
+  if (APARTMENT_RE.test(s) && !/^\s*casa\b/i.test(s)) return "apartment";
+  if (HOUSE_RE.test(s)) return "house";
+  if (KITNET_RE.test(s)) return "kitnet";
+  return null;
+}
+
 export function detectPropertyType({ title = "", url = "", additionalType = "" } = {}) {
-  const normalized = `${title} ${url}`.toLowerCase();
-  if (KITNET_RE.test(normalized)) return "kitnet";
-  if (/schema\.org\/Apartment/i.test(additionalType) || APARTMENT_RE.test(normalized)) {
+  const trimmedType = String(additionalType || "").trim();
+  if (/(?:^|\/)(?:https?:\/\/)?(?:schema\.org\/)?Apartment$/i.test(trimmedType)) {
     return "apartment";
   }
-  if (/schema\.org\/House/i.test(additionalType) || HOUSE_RE.test(normalized)) {
+  if (
+    /(?:^|\/)(?:https?:\/\/)?(?:schema\.org\/)?(House|SingleFamilyResidence)$/i.test(
+      trimmedType
+    )
+  ) {
+    // Allow kitnet/studio override only if title explicitly starts with kitnet/studio
+    if (/^\s*(kitnet|kitinete|quitinete|conjugado|studio)\b/i.test(title)) {
+      return "kitnet";
+    }
     return "house";
   }
-  return "other";
+  return detectFromText(title) || detectFromText(url) || "other";
 }
