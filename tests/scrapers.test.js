@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cleanPortalUrl,
   isBlockedPage,
+  parseAreaFloat,
   parseBrlNumber,
   parseRelativePtDate,
 } from "../src/lib/parsers.js";
@@ -25,18 +26,21 @@ describe("parsers", () => {
     );
   });
 
-  it("parses BRL numbers and rejects invalid URLs", () => {
+  it("parses BRL/US numbers, decimal areas, and rejects invalid URLs without dropping reference", () => {
     expect(parseBrlNumber("R$ 499.000")).toBe(499000);
     expect(parseBrlNumber("R$ 3.800,50")).toBe(3800.5);
+    expect(parseBrlNumber("1,234.56")).toBe(1234.56);
+    expect(parseAreaFloat("65.5 m²")).toBe(65.5);
+    expect(parseAreaFloat("1.050,5 m²")).toBe(1050.5);
     expect(
       cleanPortalUrl("https://www.zapimoveis.com.br/imovel/house-item-7")
     ).toBeNull();
     expect(
       cleanPortalUrl(
-        "https://www.zapimoveis.com.br/imovel/venda-casa-id-2733781297/?source=ranking&utm_source=x"
+        "https://www.zapimoveis.com.br/imovel/venda-casa-id-2733781297/?source=ranking&utm_source=x&reference=abc"
       )
     ).toBe(
-      "https://www.zapimoveis.com.br/imovel/venda-casa-id-2733781297"
+      "https://www.zapimoveis.com.br/imovel/venda-casa-id-2733781297?reference=abc"
     );
   });
 
@@ -172,5 +176,36 @@ describe("grupoZapScraper", () => {
     expect(items[0].iptu).toBe(102);
     expect(items[0].parkingSpaces).toBe(2);
     expect(items[0].areaM2).toBe(114);
+  });
+
+  it("supports JSON-LD @graph and decimal floorSize", () => {
+    const ldBlocks = [
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              {
+                item: {
+                  name: "Casa para alugar em Taquaral, Campinas",
+                  url: "https://www.vivareal.com.br/imovel/casa-taquaral-id-999/?source=ranking",
+                  floorSize: { value: "85.5" },
+                  datePosted: "2026-12-27T15:00:00Z",
+                  offers: { price: 3200 },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const items = parseGrupoZapJsonLd(ldBlocks, {}, {
+      minPrice: 1000,
+      maxPrice: 4000,
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].areaM2).toBe(85.5);
+    expect(items[0].publishedAt).toBe("2026-12-27T15:00:00.000Z");
   });
 });

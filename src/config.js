@@ -17,9 +17,8 @@ export function loadConfig(env = process.env) {
       ""
     ),
     ingestApiKey: env.INGEST_API_KEY || "",
-    browserlessWsUrl:
-      env.BROWSERLESS_WS_URL ||
-      "ws://192.168.31.5:9222?token=kraken_cdp_secret",
+    // Never hardcode Browserless tokens in source code; provide via .env / runtime env.
+    browserlessWsUrl: env.BROWSERLESS_WS_URL || "",
     city: env.CITY || "Campinas",
     state: env.STATE || "SP",
     saleMinPrice: parseIntOr(env.SALE_MIN_PRICE, 150000),

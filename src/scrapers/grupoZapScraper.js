@@ -1,11 +1,13 @@
+import { safeClose, sleep } from "../lib/browserClient.js";
+import { logger } from "../lib/logger.js";
 import {
   cleanPortalUrl,
   isBlockedPage,
   isWithinPriceRange,
+  parseAreaFloat,
   parseBrlNumber,
   parseFirstInt,
 } from "../lib/parsers.js";
-import { sleep } from "../lib/browserClient.js";
 
 export function buildGrupoZapUrl({ source, mode, minPrice, maxPrice, page = 1 }) {
   const tx = mode === "rent" ? "aluguel" : "venda";
@@ -21,7 +23,6 @@ export function buildGrupoZapUrl({ source, mode, minPrice, maxPrice, page = 1 })
     return url.toString();
   }
 
-  // Default: ZAP Imóveis
   const url = new URL(
     `https://www.zapimoveis.com.br/${tx}/casas/sp+campinas/`
   );
@@ -40,14 +41,36 @@ export function extractNeighborhoodFromTitle(title) {
   return m ? m[1].trim() : null;
 }
 
+function flattenJsonLdBlocks(ldBlocks) {
+  const flat = [];
+  for (const block of ldBlocks || []) {
+    if (Array.isArray(block)) {
+      flat.push(...flattenJsonLdBlocks(block));
+    } else if (block && typeof block === "object") {
+      flat.push(block);
+      if (Array.isArray(block["@graph"])) {
+        flat.push(...flattenJsonLdBlocks(block["@graph"]));
+      }
+    }
+  }
+  return flat;
+}
+
 export function parseGrupoZapJsonLd(
   ldBlocks,
-  domExtrasByUrl = {},
+  domExtrasByRawUrl = {},
   { minPrice, maxPrice, now = new Date() }
 ) {
-  const itemList = ldBlocks.find((b) => b && b["@type"] === "ItemList");
+  const flatBlocks = flattenJsonLdBlocks(ldBlocks);
+  const itemList = flatBlocks.find((b) => b["@type"] === "ItemList");
   const elements = itemList?.itemListElement;
   if (!Array.isArray(elements)) return [];
+
+  const normalizedExtras = {};
+  for (const [rawKey, value] of Object.entries(domExtrasByRawUrl || {})) {
+    const cleanKey = cleanPortalUrl(rawKey);
+    if (cleanKey) normalizedExtras[cleanKey] = value;
+  }
 
   const results = [];
   for (const el of elements) {
@@ -63,14 +86,14 @@ export function parseGrupoZapJsonLd(
     );
     if (!isWithinPriceRange(price, minPrice, maxPrice)) continue;
 
-    const extra = domExtrasByUrl[canonicalUrl] || {};
+    const extra = normalizedExtras[canonicalUrl] || {};
     const title = item.name || item.keywords || null;
     const neighborhood =
       extra.neighborhood || extractNeighborhoodFromTitle(title) || null;
     const street = item.address?.streetAddress || null;
 
     const areaM2 =
-      parseFirstInt(item.floorSize?.value) ?? parseFirstInt(extra.areaText);
+      parseAreaFloat(item.floorSize?.value) ?? parseAreaFloat(extra.areaText);
     const rooms = parseFirstInt(item.numberOfRooms ?? item.numberOfBedrooms);
     const bathrooms = parseFirstInt(item.numberOfBathroomsTotal);
     const parkingSpaces = parseFirstInt(extra.parkingText);
@@ -80,6 +103,15 @@ export function parseGrupoZapJsonLd(
       : typeof item.image === "string"
         ? [item.image]
         : [];
+
+    const rawPublished = item.datePosted || item.datePublished || null;
+    let publishedAt = null;
+    if (rawPublished) {
+      const parsedDate = new Date(rawPublished);
+      if (!Number.isNaN(parsedDate.getTime())) {
+        publishedAt = parsedDate.toISOString();
+      }
+    }
 
     results.push({
       canonicalUrl,
@@ -100,6 +132,7 @@ export function parseGrupoZapJsonLd(
       bathrooms,
       parkingSpaces,
       images,
+      publishedAt,
       scrapedAt: now.toISOString(),
     });
   }
@@ -121,6 +154,7 @@ export async function scrapeGrupoZap({
   let pagesScraped = 0;
   let status = "success";
   let errorMessage = null;
+  let reachedNaturalEnd = false;
 
   for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
     const targetUrl = buildGrupoZapUrl({
@@ -158,12 +192,13 @@ export async function scrapeGrupoZap({
         for (const a of anchors) {
           const card = a.closest("li, article") || a;
           const text = (card.innerText || "").replace(/\s+/g, " ");
-          const rawUrl = a.href.split("?")[0].replace(/\/+$/, "");
           const condoMatch = text.match(/Cond\.?\s*R\$\s*([\d.,]+)/i);
           const iptuMatch = text.match(/IPTU\s*R\$\s*([\d.,]+)/i);
-          const parkingMatch = text.match(/vagas?(?:\s+de\s+garagem)?\s*(\d+)|(\d+)\s*vagas?/i);
+          const parkingMatch = text.match(
+            /vagas?(?:\s+de\s+garagem)?\s*(\d+)|(\d+)\s*vagas?/i
+          );
           const areaMatch = text.match(/(\d+(?:[.,]\d+)?)\s*m²/i);
-          domExtras[rawUrl] = {
+          domExtras[a.href] = {
             condoText: condoMatch ? condoMatch[1] : null,
             iptuText: iptuMatch ? iptuMatch[1] : null,
             parkingText: parkingMatch ? parkingMatch[1] || parkingMatch[2] : null,
@@ -189,6 +224,8 @@ export async function scrapeGrupoZap({
         if (pageNum === 1) {
           status = "failed";
           errorMessage = `${source} returned 0 JSON-LD listings on page 1`;
+        } else {
+          reachedNaturalEnd = true;
         }
         break;
       }
@@ -202,16 +239,19 @@ export async function scrapeGrupoZap({
         addedOnPage++;
       }
 
-      console.log(
+      logger.info(
         `[${source}/${mode}] page ${pageNum}: ${parsed.length} listings, ${addedOnPage} kept`
       );
-      if (addedOnPage === 0 && pageNum > 1) break;
+      if (addedOnPage === 0 && pageNum > 1) {
+        reachedNaturalEnd = true;
+        break;
+      }
     } catch (err) {
       status = pagesScraped > 0 ? "partial" : "failed";
       errorMessage = `${source} page ${pageNum}: ${err.message}`;
       break;
     } finally {
-      await page.close().catch(() => {});
+      await safeClose(page, `${source}/${mode} page ${pageNum}`);
     }
 
     if (pageNum < maxPages) {
@@ -224,6 +264,7 @@ export async function scrapeGrupoZap({
     transactionType: mode,
     status,
     pagesScraped,
+    isFullScan: status === "success" && reachedNaturalEnd,
     items,
     errorMessage,
   };

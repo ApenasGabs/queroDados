@@ -1,9 +1,25 @@
+export class IngestHttpError extends Error {
+  constructor(message, { status, retryable }) {
+    super(message);
+    this.name = "IngestHttpError";
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
 export class IngestClient {
-  constructor({ apiUrl, apiKey, fetchImpl = fetch, timeoutMs = 15000 }) {
+  constructor({
+    apiUrl,
+    apiKey,
+    fetchImpl = fetch,
+    timeoutMs = 15000,
+    baseDelayMs = 1000,
+  }) {
     this.apiUrl = apiUrl.replace(/\/+$/, "");
     this.apiKey = apiKey;
     this.fetch = fetchImpl;
     this.timeoutMs = timeoutMs;
+    this.baseDelayMs = baseDelayMs;
   }
 
   async _post(path, body, attempt = 1) {
@@ -20,16 +36,27 @@ export class IngestClient {
       });
       if (!resp.ok) {
         const text = await resp.text().catch(() => "");
-        if (resp.status >= 500 && attempt < 3) {
-          await new Promise((r) => setTimeout(r, 1000 * attempt));
+        const retryable = resp.status >= 500 || resp.status === 429;
+        if (retryable && attempt < 3) {
+          await new Promise((r) =>
+            setTimeout(r, this.baseDelayMs * 2 ** (attempt - 1))
+          );
           return this._post(path, body, attempt + 1);
         }
-        throw new Error(`Ingest HTTP ${resp.status} on ${path}: ${text.slice(0, 200)}`);
+        throw new IngestHttpError(
+          `Ingest HTTP ${resp.status} on ${path}: ${text.slice(0, 200)}`,
+          { status: resp.status, retryable }
+        );
       }
       return await resp.json();
     } catch (err) {
+      if (err instanceof IngestHttpError && !err.retryable) {
+        throw err;
+      }
       if (attempt < 3 && err.name !== "AbortError") {
-        await new Promise((r) => setTimeout(r, 1000 * attempt));
+        await new Promise((r) =>
+          setTimeout(r, this.baseDelayMs * 2 ** (attempt - 1))
+        );
         return this._post(path, body, attempt + 1);
       }
       throw err;
@@ -46,7 +73,14 @@ export class IngestClient {
 
   async sendListings(source, transactionType, items, runId) {
     if (!items.length) {
-      return { received: 0, accepted: 0, rejected: 0, added: 0, updated: 0, canonicalUrls: [] };
+      return {
+        received: 0,
+        accepted: 0,
+        rejected: 0,
+        added: 0,
+        updated: 0,
+        canonicalUrls: [],
+      };
     }
     const chunkSize = 100;
     const summary = {
@@ -77,12 +111,16 @@ export class IngestClient {
     return summary;
   }
 
-  async finishRun(runId, { status, pagesScraped, seenUrls, errorMessage }) {
+  async finishRun(
+    runId,
+    { status, pagesScraped, seenUrls, errorMessage, isFullScan = false }
+  ) {
     return this._post(`/api/ingest/runs/${runId}/finish`, {
       status,
       pagesScraped,
       seenUrls,
       errorMessage: errorMessage ?? null,
+      isFullScan,
     });
   }
 }

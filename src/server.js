@@ -2,7 +2,11 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import cron from "node-cron";
 import { loadConfig } from "./config.js";
+import { logger } from "./lib/logger.js";
 import { runScrapeCycle } from "./runner.js";
+
+const VALID_SOURCES = new Set(["olx", "zap", "vivareal"]);
+const VALID_MODES = new Set(["sale", "rent"]);
 
 const config = loadConfig();
 
@@ -20,7 +24,7 @@ function verifyBearer(headerValue, expected) {
   return timingSafeEqual(provided, target);
 }
 
-async function triggerCycle(options = {}) {
+function triggerCycle(options = {}) {
   if (isRunning) {
     return { started: false, reason: "already_running" };
   }
@@ -31,7 +35,7 @@ async function triggerCycle(options = {}) {
       lastSummary = await runScrapeCycle(config, options);
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      console.error("[worker] Scrape cycle error:", err);
+      logger.error(`[worker] Scrape cycle error: ${lastError}`);
     } finally {
       isRunning = false;
     }
@@ -39,22 +43,40 @@ async function triggerCycle(options = {}) {
   return { started: true };
 }
 
+let scheduledTask = null;
 if (cron.validate(config.scraperCron)) {
-  cron.schedule(
+  scheduledTask = cron.schedule(
     config.scraperCron,
     () => {
-      console.log(`[worker] Cron triggered (${config.scraperCron})`);
+      logger.info(`[worker] Cron triggered (${config.scraperCron})`);
       triggerCycle();
     },
     { timezone: config.timezone }
   );
 } else {
-  console.warn(`[worker] Invalid SCRAPER_CRON "${config.scraperCron}"`);
+  logger.warn(`[worker] Invalid SCRAPER_CRON "${config.scraperCron}"`);
 }
 
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+function parseFilteredList(raw, allowedSet) {
+  if (!raw) return undefined;
+  const list = raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => allowedSet.has(s));
+  return list.length > 0 ? list : null;
+}
+
+const server = createServer((req, res) => {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
+
+  let url;
+  try {
+    url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  } catch {
+    res.writeHead(400);
+    res.end(JSON.stringify({ error: "Invalid request URL or Host header" }));
+    return;
+  }
 
   if (req.method === "GET" && url.pathname === "/healthz") {
     res.writeHead(200);
@@ -73,19 +95,44 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/trigger") {
+    if (!config.ingestApiKey) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: "INGEST_API_KEY not configured" }));
+      return;
+    }
     if (!verifyBearer(req.headers.authorization, config.ingestApiKey)) {
       res.writeHead(401);
       res.end(JSON.stringify({ error: "Unauthorized" }));
       return;
     }
+
     const maxPagesParam = url.searchParams.get("maxPages");
-    const sourcesParam = url.searchParams.get("sources");
-    const modesParam = url.searchParams.get("modes");
-    const outcome = await triggerCycle({
-      maxPages: maxPagesParam ? Number.parseInt(maxPagesParam, 10) : undefined,
-      sources: sourcesParam ? sourcesParam.split(",") : undefined,
-      modes: modesParam ? modesParam.split(",") : undefined,
-    });
+    let maxPages;
+    if (maxPagesParam !== null && maxPagesParam !== "") {
+      const parsed = Number.parseInt(maxPagesParam, 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 20) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ error: "maxPages must be an integer between 1 and 20" }));
+        return;
+      }
+      maxPages = parsed;
+    }
+
+    const sources = parseFilteredList(url.searchParams.get("sources"), VALID_SOURCES);
+    if (sources === null) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: "Invalid sources parameter" }));
+      return;
+    }
+
+    const modes = parseFilteredList(url.searchParams.get("modes"), VALID_MODES);
+    if (modes === null) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: "Invalid modes parameter" }));
+      return;
+    }
+
+    const outcome = triggerCycle({ maxPages, sources, modes });
     res.writeHead(outcome.started ? 202 : 409);
     res.end(JSON.stringify(outcome));
     return;
@@ -95,8 +142,19 @@ const server = createServer(async (req, res) => {
   res.end(JSON.stringify({ error: "Not found" }));
 });
 
+function shutdown(signal) {
+  logger.info(`[querodados] Received ${signal}, shutting down...`);
+  if (scheduledTask) scheduledTask.stop();
+  server.close(() => {
+    process.exit(0);
+  });
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
 server.listen(config.port, "0.0.0.0", () => {
-  console.log(
+  logger.info(
     `[querodados] Worker listening on :${config.port} (cron: "${config.scraperCron}", sources: ${config.enabledSources.join(",")}, modes: ${config.enabledModes.join(",")})`
   );
   if (config.runOnStartup) {

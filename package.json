@@ -12,7 +12,7 @@
     "scrape:now": "node src/cli.js",
     "scrape:dry": "node src/cli.js --dry-run --max-pages 1",
     "test": "vitest run",
-    "check": "node --check src/server.js && node --check src/cli.js && node --check src/runner.js && node --check src/config.js"
+    "check": "for f in src/*.js src/lib/*.js src/scrapers/*.js; do node --check \"$f\" || exit 1; done"
   },
   "dependencies": {
     "node-cron": "^3.0.3",

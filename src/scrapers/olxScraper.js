@@ -1,12 +1,14 @@
+import { safeClose, sleep } from "../lib/browserClient.js";
+import { logger } from "../lib/logger.js";
 import {
   cleanPortalUrl,
   isBlockedPage,
   isWithinPriceRange,
+  parseAreaFloat,
   parseBrlNumber,
   parseFirstInt,
   parseRelativePtDate,
 } from "../lib/parsers.js";
-import { sleep } from "../lib/browserClient.js";
 
 export function buildOlxUrl({ mode, minPrice, maxPrice, page = 1 }) {
   const txSlug = mode === "rent" ? "aluguel" : "venda";
@@ -15,7 +17,6 @@ export function buildOlxUrl({ mode, minPrice, maxPrice, page = 1 }) {
   );
   if (minPrice) url.searchParams.set("ps", String(minPrice));
   if (maxPrice) url.searchParams.set("pe", String(maxPrice));
-  // sf=1 sorts OLX listings by newest first
   url.searchParams.set("sf", "1");
   if (page > 1) url.searchParams.set("o", String(page));
   return url.toString();
@@ -37,7 +38,7 @@ export function normalizeOlxRawCard(raw, { minPrice, maxPrice, now = new Date() 
   for (const label of raw.ariaLabels || []) {
     const low = label.toLowerCase();
     if (low.includes("m²") || low.includes("metro")) {
-      areaM2 = areaM2 ?? parseFirstInt(label);
+      areaM2 = areaM2 ?? parseAreaFloat(label);
     } else if (low.includes("quarto")) {
       rooms = rooms ?? parseFirstInt(label);
     } else if (low.includes("banheiro")) {
@@ -51,7 +52,9 @@ export function normalizeOlxRawCard(raw, { minPrice, maxPrice, now = new Date() 
   if (iptuMatch) iptu = parseBrlNumber(iptuMatch[1]);
 
   let condoFee = null;
-  const condoMatch = (raw.cardText || "").match(/cond(?:om[íi]nio|\.?)\s*r\$\s*([\d.,]+)/i);
+  const condoMatch = (raw.cardText || "").match(
+    /cond(?:om[íi]nio|\.?)\s*r\$\s*([\d.,]+)/i
+  );
   if (condoMatch) condoFee = parseBrlNumber(condoMatch[1]);
 
   const location = (raw.locationText || "").trim();
@@ -96,6 +99,7 @@ export async function scrapeOlx({
   let pagesScraped = 0;
   let status = "success";
   let errorMessage = null;
+  let reachedNaturalEnd = false;
 
   for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
     const targetUrl = buildOlxUrl({ mode, minPrice, maxPrice, page: pageNum });
@@ -150,6 +154,8 @@ export async function scrapeOlx({
         if (pageNum === 1) {
           status = "failed";
           errorMessage = "OLX returned 0 cards on page 1";
+        } else {
+          reachedNaturalEnd = true;
         }
         break;
       }
@@ -164,16 +170,19 @@ export async function scrapeOlx({
         addedOnPage++;
       }
 
-      console.log(
+      logger.info(
         `[olx/${mode}] page ${pageNum}: ${pageData.cards.length} cards, ${addedOnPage} kept`
       );
-      if (addedOnPage === 0 && pageNum > 1) break;
+      if (addedOnPage === 0 && pageNum > 1) {
+        reachedNaturalEnd = true;
+        break;
+      }
     } catch (err) {
       status = pagesScraped > 0 ? "partial" : "failed";
       errorMessage = `OLX page ${pageNum}: ${err.message}`;
       break;
     } finally {
-      await page.close().catch(() => {});
+      await safeClose(page, `olx/${mode} page ${pageNum}`);
     }
 
     if (pageNum < maxPages) {
@@ -186,6 +195,7 @@ export async function scrapeOlx({
     transactionType: mode,
     status,
     pagesScraped,
+    isFullScan: status === "success" && reachedNaturalEnd,
     items,
     errorMessage,
   };

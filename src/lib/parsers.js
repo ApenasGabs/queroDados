@@ -22,7 +22,6 @@ export function parseRelativePtDate(raw, now = new Date()) {
   const text = raw.trim().toLowerCase();
   if (!text) return null;
 
-  // Format current date in Sao Paulo (-03:00)
   const spParts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo",
     year: "numeric",
@@ -76,15 +75,15 @@ export function parseRelativePtDate(raw, now = new Date()) {
   return null;
 }
 
-export function parseBrlNumber(raw) {
-  if (typeof raw === "number") {
-    return Number.isFinite(raw) && raw > 0 ? raw : null;
-  }
-  if (!raw || typeof raw !== "string") return null;
-  let cleaned = raw.replace(/R\$/gi, "").replace(/\s+/g, "").trim();
+function parseLocaleDecimal(raw) {
+  let cleaned = String(raw || "").trim();
   if (!cleaned) return null;
   if (cleaned.includes(",") && cleaned.includes(".")) {
-    cleaned = cleaned.replace(/\./g, "").replace(",", ".");
+    if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
+      cleaned = cleaned.replace(/\./g, "").replace(",", ".");
+    } else {
+      cleaned = cleaned.replace(/,/g, "");
+    }
   } else if (cleaned.includes(",")) {
     cleaned = cleaned.replace(",", ".");
   } else if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
@@ -92,6 +91,30 @@ export function parseBrlNumber(raw) {
   }
   const n = Number.parseFloat(cleaned.replace(/[^\d.]/g, ""));
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function parseBrlNumber(raw) {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  if (!raw || typeof raw !== "string") return null;
+  const cleaned = raw.replace(/R\$/gi, "").replace(/\s+/g, "").trim();
+  return parseLocaleDecimal(cleaned);
+}
+
+export function parseAreaFloat(raw) {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 && raw < 50000
+      ? Number(raw.toFixed(2))
+      : null;
+  }
+  if (raw === null || raw === undefined) return null;
+  const match = String(raw).match(/(\d+(?:[.,]\d+)*)/);
+  if (!match) return null;
+  const parsed = parseLocaleDecimal(match[1]);
+  return parsed !== null && parsed > 0 && parsed < 50000
+    ? Number(parsed.toFixed(2))
+    : null;
 }
 
 export function parseFirstInt(raw) {
@@ -103,6 +126,15 @@ export function parseFirstInt(raw) {
   return match ? Number.parseInt(match[0], 10) : null;
 }
 
+const EXACT_DROP_PARAMS = new Set([
+  "source",
+  "fbclid",
+  "gclid",
+  "ref",
+  "position",
+  "search",
+]);
+
 export function cleanPortalUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return null;
   const trimmed = rawUrl.trim();
@@ -110,9 +142,9 @@ export function cleanPortalUrl(rawUrl) {
   if (/house-item-\d+/i.test(trimmed)) return null;
   try {
     const u = new URL(trimmed);
-    const dropPrefixes = ["utm_", "source", "fbclid", "gclid", "ref", "position"];
     for (const k of Array.from(u.searchParams.keys())) {
-      if (dropPrefixes.some((p) => k.toLowerCase().startsWith(p))) {
+      const low = k.toLowerCase();
+      if (low.startsWith("utm_") || EXACT_DROP_PARAMS.has(low)) {
         u.searchParams.delete(k);
       }
     }
