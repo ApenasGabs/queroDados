@@ -29,7 +29,10 @@ export function loadConfig(env = process.env) {
     pageDelayMs: parseIntOr(env.PAGE_DELAY_MS, 3500),
     scraperCron: env.SCRAPER_CRON || "0 7,19 * * *",
     runOnStartup: env.RUN_ON_STARTUP === "true",
-    enabledSources: parseList(env.ENABLED_SOURCES, "olx,zap,vivareal"),
+    enabledSources: parseList(
+      env.ENABLED_SOURCES,
+      "olx,zap,vivareal,chavesnamao"
+    ),
     enabledModes: parseList(env.ENABLED_MODES, "sale,rent"),
     timezone: env.TZ || "America/Sao_Paulo",
   };

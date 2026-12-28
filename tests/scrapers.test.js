@@ -11,6 +11,11 @@ import {
   buildGrupoZapUrl,
   parseGrupoZapJsonLd,
 } from "../src/scrapers/grupoZapScraper.js";
+import {
+  buildChavesNaMaoUrl,
+  parseChavesNaMaoListings,
+} from "../src/scrapers/chavesNaMaoScraper.js";
+import { loadConfig } from "../src/config.js";
 
 describe("parsers", () => {
   it("parses Brazilian relative dates cleanly", () => {
@@ -207,5 +212,187 @@ describe("grupoZapScraper", () => {
     expect(items).toHaveLength(1);
     expect(items[0].areaM2).toBe(85.5);
     expect(items[0].publishedAt).toBe("2026-12-27T15:00:00.000Z");
+  });
+});
+
+describe("chavesNaMaoScraper", () => {
+  it("builds sale and rent URLs sorted by Mais recentes (or:6) with pagination", () => {
+    const saleUrl = buildChavesNaMaoUrl({
+      mode: "sale",
+      minPrice: 150000,
+      maxPrice: 500000,
+      page: 2,
+    });
+    expect(saleUrl).toBe(
+      "https://www.chavesnamao.com.br/casas-a-venda/sp-campinas/?filtro=pmin:150000,pmax:500000,or:6&pg=2"
+    );
+
+    const rentUrl = buildChavesNaMaoUrl({
+      mode: "rent",
+      minPrice: 1000,
+      maxPrice: 4000,
+    });
+    expect(rentUrl).toBe(
+      "https://www.chavesnamao.com.br/casas-para-alugar/sp-campinas/?filtro=pmin:1000,pmax:4000,or:6"
+    );
+  });
+
+  it("parses real Chaves na Mão JSON-LD merged with DOM card extras and enforces price range", () => {
+    const ldBlocks = [
+      {
+        "@context": "https://schema.org",
+        "@type": "RealEstateListing",
+        offers: {
+          "@type": "ItemList",
+          numberOfItems: 567,
+          itemListElement: [
+            {
+              "@type": "Offer",
+              name: "Casa com 3 quartos para alugar na Rua Professor Estevan Guedes, Jardim San Diego, Campinas",
+              url: "https://www.chavesnamao.com.br/imovel/casa-para-alugar-3-quartos-com-garagem-sp-campinas-jardim-san-diego-150m2-RS3200/id-50186056/",
+              priceCurrency: "BRL",
+              price: "3200",
+              itemOffered: {
+                "@type": "SingleFamilyResidence",
+                "@id":
+                  "https://www.chavesnamao.com.br/imovel/casa-para-alugar-3-quartos-com-garagem-sp-campinas-jardim-san-diego-150m2-RS3200/id-50186056/",
+                numberOfRooms: 3,
+                numberOfBedrooms: 3,
+                numberOfBathroomsTotal: 2,
+                floorSize: {
+                  "@type": "QuantitativeValue",
+                  unitText: "150m²",
+                  unitCode: "MTK",
+                },
+                address: {
+                  "@type": "PostalAddress",
+                  addressLocality: "Jardim San Diego",
+                  addressRegion: "Campinas, SP",
+                  streetAddress: "Rua Professor Estevan Guedes, ",
+                },
+                image:
+                  "https://www.chavesnamao.com.br/imn/0340X0250/N/80/imoveis/889845/50186056/foto-1.jpg",
+              },
+            },
+            {
+              "@type": "Offer",
+              name: "Casa fora da faixa",
+              url: "https://www.chavesnamao.com.br/imovel/casa-fora-da-faixa/id-99999999/",
+              price: "6500",
+              itemOffered: {
+                address: {
+                  addressLocality: "Taquaral",
+                  addressRegion: "Campinas, SP",
+                  streetAddress: "não disponível",
+                },
+              },
+            },
+            {
+              "@type": "Offer",
+              name: "Link sintético inválido",
+              url: "https://www.chavesnamao.com.br/imovel/house-item-12",
+              price: "2500",
+            },
+          ],
+        },
+      },
+    ];
+
+    const domCards = [
+      {
+        href: "https://www.chavesnamao.com.br/imovel/casa-para-alugar-3-quartos-com-garagem-sp-campinas-jardim-san-diego-150m2-RS3200/id-50186056/?utm_source=test",
+        title: "Casa com 3 quartos para alugar",
+        streetText: "Rua Professor Estevan Guedes",
+        locationText: "Jardim San Diego, Campinas/SP",
+        priceText: "R$ 3.200",
+        condoText: "Condomínio R$ 300",
+        iptuText: "IPTU R$ 161",
+        areaText: "150m² de área útil",
+        roomsText: "3 quartos",
+        bathroomsText: "2 banheiros",
+        parkingText: "1 vaga",
+        images: [
+          "https://www.chavesnamao.com.br/imn/0400X0262/N/60/imoveis/889845/50186056/foto-1.jpg",
+          "https://www.chavesnamao.com.br/imn/0400x0262/N/75/imoveis/889845/50186056/foto-2.jpg",
+        ],
+      },
+    ];
+
+    const fixedNow = new Date("2026-12-28T17:00:00.000Z");
+    const items = parseChavesNaMaoListings(
+      { ldBlocks, domCards },
+      { minPrice: 1000, maxPrice: 4000, now: fixedNow }
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toEqual({
+      canonicalUrl:
+        "https://www.chavesnamao.com.br/imovel/casa-para-alugar-3-quartos-com-garagem-sp-campinas-jardim-san-diego-150m2-RS3200/id-50186056",
+      originalUrl:
+        "https://www.chavesnamao.com.br/imovel/casa-para-alugar-3-quartos-com-garagem-sp-campinas-jardim-san-diego-150m2-RS3200/id-50186056/",
+      title:
+        "Casa com 3 quartos para alugar na Rua Professor Estevan Guedes, Jardim San Diego, Campinas",
+      addressRaw:
+        "Rua Professor Estevan Guedes, Jardim San Diego, Campinas, SP",
+      street: "Rua Professor Estevan Guedes",
+      neighborhood: "Jardim San Diego",
+      city: "Campinas",
+      state: "SP",
+      price: 3200,
+      condoFee: 300,
+      iptu: 161,
+      areaM2: 150,
+      rooms: 3,
+      bathrooms: 2,
+      parkingSpaces: 1,
+      images: [
+        "https://www.chavesnamao.com.br/imn/0400X0262/N/60/imoveis/889845/50186056/foto-1.jpg",
+        "https://www.chavesnamao.com.br/imn/0400x0262/N/75/imoveis/889845/50186056/foto-2.jpg",
+      ],
+      publishedAt: null,
+      scrapedAt: "2026-12-28T17:00:00.000Z",
+    });
+  });
+
+  it("falls back to DOM cards when JSON-LD is absent and cleans unavailable street names", () => {
+    const domCards = [
+      {
+        href: "https://www.chavesnamao.com.br/imovel/casa-a-venda-3-quartos-sp-campinas-parque-valenca-ii-RS500000/id-17932661/",
+        title: "Casa com 3 quartos à venda no Parque Valença II, Campinas",
+        streetText: "Localização aproximada",
+        locationText: "Parque Valença II, Campinas/SP",
+        priceText: "R$ 500.000",
+        condoText: "",
+        iptuText: "IPTU R$ 111",
+        areaText: "150m² de área útil",
+        roomsText: "3 quartos",
+        bathroomsText: "2 banheiros",
+        parkingText: "2 vagas",
+        images: [
+          "https://www.chavesnamao.com.br/imn/0400X0262/N/60/imoveis/326370/17932661/foto.jpg",
+        ],
+      },
+    ];
+
+    const items = parseChavesNaMaoListings(
+      { ldBlocks: [], domCards },
+      { minPrice: 150000, maxPrice: 500000 }
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0].street).toBeNull();
+    expect(items[0].neighborhood).toBe("Parque Valença II");
+    expect(items[0].city).toBe("Campinas");
+    expect(items[0].state).toBe("SP");
+    expect(items[0].price).toBe(500000);
+    expect(items[0].iptu).toBe(111);
+    expect(items[0].parkingSpaces).toBe(2);
+    expect(items.every((i) => !/house-item-\d+/i.test(i.canonicalUrl))).toBe(
+      true
+    );
+  });
+
+  it("includes chavesnamao in default enabledSources", () => {
+    const config = loadConfig({});
+    expect(config.enabledSources).toContain("chavesnamao");
   });
 });

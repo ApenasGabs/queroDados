@@ -9,6 +9,7 @@ Worker Docker de coleta de imóveis em **Campinas/SP** (**Compra** e **Aluguel**
   - **OLX** (`sale` e `rent`) — cards estruturados com `aria-label` e datas relativas.
   - **ZAP Imóveis** (`sale`; trata bloqueios Cloudflare graciosamente sem tentativa de bypass) — extração via `JSON-LD ItemList`.
   - **VivaReal** (`rent` e `sale`) — mesmo formato `JSON-LD ItemList`, ótima cobertura para aluguel.
+  - **Chaves na Mão** (`sale` e `rent`) — extração via `JSON-LD RealEstateListing` enriquecida com atributos estruturados dos cards DOM.
 - **Ingestão HTTP**: envia lotes para `POST /api/ingest/*` do `querocasa` com Bearer token (`INGEST_API_KEY`), retry exponencial e **zero links sintéticos `house-item-N`**.
 - **Agendamento + Controle**: daemon `node-cron` + HTTP na porta `3014`:
   - `GET /healthz`: status, último ciclo, cron e fontes ativas.

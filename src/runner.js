@@ -1,6 +1,7 @@
 import { sleep, withBrowserContext } from "./lib/browserClient.js";
 import { IngestClient } from "./lib/ingestClient.js";
 import { logger } from "./lib/logger.js";
+import { scrapeChavesNaMao } from "./scrapers/chavesNaMaoScraper.js";
 import { scrapeGrupoZap } from "./scrapers/grupoZapScraper.js";
 import { scrapeOlx } from "./scrapers/olxScraper.js";
 
@@ -11,6 +12,8 @@ function getScraperFor(source) {
     case "zap":
     case "vivareal":
       return (args) => scrapeGrupoZap({ ...args, source });
+    case "chavesnamao":
+      return (args) => scrapeChavesNaMao(args);
     default:
       return null;
   }

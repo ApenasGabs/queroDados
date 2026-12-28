@@ -5,7 +5,7 @@ import { loadConfig } from "./config.js";
 import { logger } from "./lib/logger.js";
 import { runScrapeCycle } from "./runner.js";
 
-const VALID_SOURCES = new Set(["olx", "zap", "vivareal"]);
+const VALID_SOURCES = new Set(["olx", "zap", "vivareal", "chavesnamao"]);
 const VALID_MODES = new Set(["sale", "rent"]);
 
 const config = loadConfig();
