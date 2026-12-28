@@ -1,32 +1,24 @@
 {
-  "name": "scraping-olx",
-  "version": "1.0.0",
-  "description": "",
-  "main": "scrapers/index.js",
-  "scripts": {
-    "start": "node scrapers/index.js",
-    "scrape": "npm run scrape:olx && npm run scrape:zap",
-    "scrape:olx": "node scrapers/index.js olx",
-    "scrape:zap": "node scrapers/index.js zap",
-    "scheduler": "node scrapers/scheduler.js",
-    "scheduler:now": "node scrapers/scheduler.js --now",
-    "test": "echo \"Error: no test specified\" && exit 1"
+  "name": "querodados",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Worker Docker de coleta de imóveis (Compra e Aluguel) em Campinas via Browserless para o QueroCasa.",
+  "engines": {
+    "node": ">=22.0.0"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "scripts": {
+    "start": "node src/server.js",
+    "scrape:now": "node src/cli.js",
+    "scrape:dry": "node src/cli.js --dry-run --max-pages 1",
+    "test": "vitest run",
+    "check": "for f in src/*.js src/lib/*.js src/scrapers/*.js; do node --check \"$f\" || exit 1; done"
+  },
   "dependencies": {
-    "@supabase/supabase-js": "^2.49.4",
-    "alasql": "^4.6.6",
-    "axios": "^1.7.7",
-    "better-sqlite3": "^11.10.0",
-    "cheerio": "^1.0.0",
-    "crawlee": "^3.16.0",
     "node-cron": "^3.0.3",
-    "puppeteer": "^23.3.0"
+    "playwright-core": "^1.50.0"
   },
   "devDependencies": {
-    "nodemon": "^3.1.4"
+    "vitest": "^3.0.7"
   }
 }
-
