@@ -9,6 +9,11 @@ import {
   parseFirstInt,
 } from "../lib/parsers.js";
 
+const PORTAL_ORIGINS = {
+  zap: "https://www.zapimoveis.com.br",
+  vivareal: "https://www.vivareal.com.br",
+};
+
 export function buildGrupoZapUrl({ source, mode, minPrice, maxPrice, page = 1 }) {
   const tx = mode === "rent" ? "aluguel" : "venda";
   if (source === "vivareal") {
@@ -18,7 +23,7 @@ export function buildGrupoZapUrl({ source, mode, minPrice, maxPrice, page = 1 })
     url.searchParams.set("transacao", tx);
     if (minPrice) url.searchParams.set("precoMinimo", String(minPrice));
     if (maxPrice) url.searchParams.set("precoMaximo", String(maxPrice));
-    url.searchParams.set("ordem", "Mais recentes");
+    url.searchParams.set("ordem", "MOST_RECENT");
     url.searchParams.set("pagina", String(page));
     return url.toString();
   }
@@ -30,7 +35,7 @@ export function buildGrupoZapUrl({ source, mode, minPrice, maxPrice, page = 1 })
   url.searchParams.set("tipos", "casa_residencial");
   if (minPrice) url.searchParams.set("precoMinimo", String(minPrice));
   if (maxPrice) url.searchParams.set("precoMaximo", String(maxPrice));
-  url.searchParams.set("ordem", "Mais recentes");
+  url.searchParams.set("ordem", "MOST_RECENT");
   url.searchParams.set("pagina", String(page));
   return url.toString();
 }
@@ -56,21 +61,85 @@ function flattenJsonLdBlocks(ldBlocks) {
   return flat;
 }
 
+function normalizeExtrasMap(rawMap) {
+  const normalized = {};
+  for (const [rawKey, value] of Object.entries(rawMap || {})) {
+    const cleanKey = cleanPortalUrl(rawKey);
+    if (cleanKey && value && typeof value === "object") {
+      normalized[cleanKey] = value;
+    }
+  }
+  return normalized;
+}
+
+function parseIsoDateOrNull(rawDate) {
+  if (!rawDate) return null;
+  const parsed = new Date(rawDate);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+/**
+ * Extract structured enrichment fields keyed by canonical URL from Grupo ZAP
+ * `glue-api` `/v4/listings` responses triggered during SPA pagination.
+ */
+export function extractGrupoZapApiExtras(apiPayload, source = "zap") {
+  const rawListings =
+    apiPayload?.search?.result?.listings ?? apiPayload?.listings;
+  if (!Array.isArray(rawListings)) return {};
+
+  const origin = PORTAL_ORIGINS[source] || PORTAL_ORIGINS.zap;
+  const extrasByUrl = {};
+
+  for (const entry of rawListings) {
+    const listing = entry?.listing;
+    const href = entry?.link?.href;
+    if (!listing || !href) continue;
+
+    let fullUrl;
+    try {
+      fullUrl = new URL(href, origin).toString();
+    } catch {
+      continue;
+    }
+    const canonicalUrl = cleanPortalUrl(fullUrl);
+    if (!canonicalUrl) continue;
+
+    const pricing = Array.isArray(listing.pricingInfos)
+      ? listing.pricingInfos.find((p) => p?.price != null) ||
+        listing.pricingInfos[0]
+      : null;
+
+    extrasByUrl[canonicalUrl] = {
+      publishedAt: parseIsoDateOrNull(listing.createdAt || listing.updatedAt),
+      condoText: pricing?.monthlyCondoFee ?? null,
+      iptuText: pricing?.yearlyIptu ?? null,
+      parkingText: Array.isArray(listing.parkingSpaces)
+        ? listing.parkingSpaces[0]
+        : null,
+      areaText: Array.isArray(listing.usableAreas)
+        ? listing.usableAreas[0]
+        : null,
+      neighborhood:
+        listing.address?.neighborhood || entry?.link?.data?.neighborhood || null,
+      street: listing.address?.street || entry?.link?.data?.street || null,
+    };
+  }
+
+  return extrasByUrl;
+}
+
 export function parseGrupoZapJsonLd(
   ldBlocks,
   domExtrasByRawUrl = {},
-  { minPrice, maxPrice, now = new Date() }
+  { minPrice, maxPrice, now = new Date(), apiExtrasByUrl = {} }
 ) {
   const flatBlocks = flattenJsonLdBlocks(ldBlocks);
   const itemList = flatBlocks.find((b) => b["@type"] === "ItemList");
   const elements = itemList?.itemListElement;
   if (!Array.isArray(elements)) return [];
 
-  const normalizedExtras = {};
-  for (const [rawKey, value] of Object.entries(domExtrasByRawUrl || {})) {
-    const cleanKey = cleanPortalUrl(rawKey);
-    if (cleanKey) normalizedExtras[cleanKey] = value;
-  }
+  const normalizedExtras = normalizeExtrasMap(domExtrasByRawUrl);
+  const normalizedApiExtras = normalizeExtrasMap(apiExtrasByUrl);
 
   const results = [];
   for (const el of elements) {
@@ -87,16 +156,23 @@ export function parseGrupoZapJsonLd(
     if (!isWithinPriceRange(price, minPrice, maxPrice)) continue;
 
     const extra = normalizedExtras[canonicalUrl] || {};
+    const apiExtra = normalizedApiExtras[canonicalUrl] || {};
     const title = item.name || item.keywords || null;
     const neighborhood =
-      extra.neighborhood || extractNeighborhoodFromTitle(title) || null;
-    const street = item.address?.streetAddress || null;
+      extra.neighborhood ||
+      apiExtra.neighborhood ||
+      extractNeighborhoodFromTitle(title) ||
+      null;
+    const street = item.address?.streetAddress || apiExtra.street || null;
 
     const areaM2 =
-      parseAreaFloat(item.floorSize?.value) ?? parseAreaFloat(extra.areaText);
+      parseAreaFloat(item.floorSize?.value) ??
+      parseAreaFloat(extra.areaText) ??
+      parseAreaFloat(apiExtra.areaText);
     const rooms = parseFirstInt(item.numberOfRooms ?? item.numberOfBedrooms);
     const bathrooms = parseFirstInt(item.numberOfBathroomsTotal);
-    const parkingSpaces = parseFirstInt(extra.parkingText);
+    const parkingSpaces =
+      parseFirstInt(extra.parkingText) ?? parseFirstInt(apiExtra.parkingText);
 
     const images = Array.isArray(item.image)
       ? item.image.filter((u) => typeof u === "string" && /^https?:\/\//i.test(u))
@@ -104,14 +180,9 @@ export function parseGrupoZapJsonLd(
         ? [item.image]
         : [];
 
-    const rawPublished = item.datePosted || item.datePublished || null;
-    let publishedAt = null;
-    if (rawPublished) {
-      const parsedDate = new Date(rawPublished);
-      if (!Number.isNaN(parsedDate.getTime())) {
-        publishedAt = parsedDate.toISOString();
-      }
-    }
+    const publishedAt =
+      parseIsoDateOrNull(item.datePosted || item.datePublished) ||
+      parseIsoDateOrNull(apiExtra.publishedAt);
 
     results.push({
       canonicalUrl,
@@ -125,8 +196,9 @@ export function parseGrupoZapJsonLd(
       city: item.address?.addressLocality || "Campinas",
       state: item.address?.addressRegion || "SP",
       price,
-      condoFee: parseBrlNumber(extra.condoText),
-      iptu: parseBrlNumber(extra.iptuText),
+      condoFee:
+        parseBrlNumber(extra.condoText) ?? parseBrlNumber(apiExtra.condoText),
+      iptu: parseBrlNumber(extra.iptuText) ?? parseBrlNumber(apiExtra.iptuText),
       areaM2,
       rooms,
       bathrooms,
@@ -138,6 +210,86 @@ export function parseGrupoZapJsonLd(
   }
 
   return results;
+}
+
+async function dismissOverlays(page) {
+  if (typeof page.locator !== "function") return;
+  const closeSelector = [
+    "#react-joyride-portal button:visible",
+    '[role="dialog"]:visible button[aria-label*="Fechar" i]:visible',
+    '[role="dialog"]:visible button[aria-label*="close" i]:visible',
+    '[role="dialog"]:visible button:has-text("Rejeitar"):visible',
+    '[role="dialog"]:visible button:has-text("Agora não"):visible',
+    '[role="dialog"]:visible button:has-text("Fechar"):visible',
+    '[role="dialog"]:visible button:has-text("Pular"):visible',
+  ].join(", ");
+
+  for (let i = 0; i < 3; i++) {
+    const overlayBtn = page.locator(closeSelector).first();
+    const count = await overlayBtn.count().catch((err) => {
+      logger.warn(`[grupoZap] Overlay count failed: ${err.message}`);
+      return 0;
+    });
+    if (!count) break;
+    try {
+      await overlayBtn.click({ timeout: 2000 });
+      await page.waitForTimeout(250);
+    } catch (err) {
+      logger.warn(`[grupoZap] Overlay dismiss skipped: ${err.message}`);
+      break;
+    }
+  }
+}
+
+async function advanceGrupoZapPage(page, targetPageNum, getLastApiStatus) {
+  if (typeof page.locator !== "function") return false;
+  const nextSelector = [
+    `a[aria-label="página ${targetPageNum}"]:not([aria-disabled="true"])`,
+    `a[aria-label="próxima página"]:not([aria-disabled="true"])`,
+  ].join(", ");
+
+  const nextLink = page.locator(nextSelector).first();
+  const count = await nextLink.count().catch((err) => {
+    logger.warn(`[grupoZap] Next link count failed: ${err.message}`);
+    return 0;
+  });
+  if (!count) {
+    return false;
+  }
+
+  try {
+    await nextLink.scrollIntoViewIfNeeded({ timeout: 5000 });
+  } catch (err) {
+    logger.warn(`[grupoZap] Scroll to next page link skipped: ${err.message}`);
+  }
+  await dismissOverlays(page);
+
+  await nextLink.click({ timeout: 5000 }).catch(async () => {
+    await nextLink.evaluate((el) => el.click());
+  });
+
+  // Wait for Next.js SPA route transition / glue-api response and JSON-LD update.
+  if (typeof page.waitForFunction === "function") {
+    try {
+      await page.waitForFunction(
+        (expectedPage) =>
+          window.location.search.includes(`pagina=${expectedPage}`),
+        targetPageNum,
+        { timeout: 10000 }
+      );
+    } catch (err) {
+      logger.warn(
+        `[grupoZap] URL transition check timed out for page ${targetPageNum}: ${err.message}`
+      );
+    }
+  }
+  await page.waitForTimeout(2500);
+
+  // Give an in-flight glue-api response a short grace window if still settling.
+  if (getLastApiStatus() === null) {
+    await page.waitForTimeout(1000);
+  }
+  return true;
 }
 
 export async function scrapeGrupoZap({
@@ -156,21 +308,69 @@ export async function scrapeGrupoZap({
   let errorMessage = null;
   let reachedNaturalEnd = false;
 
-  for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
-    const targetUrl = buildGrupoZapUrl({
-      source,
-      mode,
-      minPrice,
-      maxPrice,
-      page: pageNum,
+  const page = await context.newPage();
+  let lastApiStatus = null;
+  let latestApiExtras = {};
+  let pendingApiParse = null;
+
+  if (typeof page.on === "function") {
+    page.on("response", (res) => {
+      const u = res.url();
+      if (!u.includes("glue-api") || !u.includes("/listings")) return;
+      lastApiStatus = res.status();
+      if (res.ok()) {
+        pendingApiParse = res
+          .json()
+          .then((payload) => {
+            latestApiExtras = {
+              ...latestApiExtras,
+              ...extractGrupoZapApiExtras(payload, source),
+            };
+          })
+          .catch((err) => {
+            logger.warn(
+              `[${source}/${mode}] Failed to parse glue-api response JSON: ${err.message}`
+            );
+          });
+      }
     });
-    const page = await context.newPage();
-    try {
-      const resp = await page.goto(targetUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: 25000,
-      });
-      await page.waitForTimeout(3000);
+  }
+
+  try {
+    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+      let pageHttpStatus = 200;
+
+      if (pageNum === 1) {
+        const targetUrl = buildGrupoZapUrl({
+          source,
+          mode,
+          minPrice,
+          maxPrice,
+          page: 1,
+        });
+        const resp = await page.goto(targetUrl, {
+          waitUntil: "domcontentloaded",
+          timeout: 25000,
+        });
+        pageHttpStatus = resp?.status() ?? 200;
+        await page.waitForTimeout(3000);
+      } else {
+        lastApiStatus = null;
+        pendingApiParse = null;
+        const moved = await advanceGrupoZapPage(
+          page,
+          pageNum,
+          () => lastApiStatus
+        );
+        if (!moved) {
+          reachedNaturalEnd = true;
+          break;
+        }
+        if (pendingApiParse) {
+          await Promise.race([pendingApiParse, sleep(1500)]);
+        }
+        pageHttpStatus = lastApiStatus ?? 200;
+      }
 
       const pageData = await page.evaluate(() => {
         const title = document.title;
@@ -188,7 +388,9 @@ export async function scrapeGrupoZap({
           .filter(Boolean);
 
         const domExtras = {};
-        const anchors = Array.from(document.querySelectorAll('a[href*="/imovel/"]'));
+        const anchors = Array.from(
+          document.querySelectorAll('a[href*="/imovel/"]')
+        );
         for (const a of anchors) {
           const card = a.closest("li, article") || a;
           const text = (card.innerText || "").replace(/\s+/g, " ");
@@ -209,15 +411,16 @@ export async function scrapeGrupoZap({
         return { title, bodyText, ldBlocks, domExtras };
       });
 
-      if (isBlockedPage(pageData.title, pageData.bodyText, resp?.status() ?? 200)) {
+      if (isBlockedPage(pageData.title, pageData.bodyText, pageHttpStatus)) {
         status = pagesScraped > 0 ? "partial" : "blocked";
-        errorMessage = `${source} blocked on page ${pageNum} (HTTP ${resp?.status()})`;
+        errorMessage = `${source} blocked on page ${pageNum} (HTTP ${pageHttpStatus})`;
         break;
       }
 
       const parsed = parseGrupoZapJsonLd(pageData.ldBlocks, pageData.domExtras, {
         minPrice,
         maxPrice,
+        apiExtrasByUrl: latestApiExtras,
       });
 
       if (parsed.length === 0) {
@@ -246,17 +449,16 @@ export async function scrapeGrupoZap({
         reachedNaturalEnd = true;
         break;
       }
-    } catch (err) {
-      status = pagesScraped > 0 ? "partial" : "failed";
-      errorMessage = `${source} page ${pageNum}: ${err.message}`;
-      break;
-    } finally {
-      await safeClose(page, `${source}/${mode} page ${pageNum}`);
-    }
 
-    if (pageNum < maxPages) {
-      await sleep(pageDelayMs);
+      if (pageNum < maxPages) {
+        await sleep(pageDelayMs);
+      }
     }
+  } catch (err) {
+    status = pagesScraped > 0 ? "partial" : "failed";
+    errorMessage = `${source} page ${pagesScraped + 1}: ${err.message}`;
+  } finally {
+    await safeClose(page, `${source}/${mode}`);
   }
 
   return {
