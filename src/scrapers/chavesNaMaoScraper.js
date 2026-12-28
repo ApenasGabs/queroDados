@@ -2,7 +2,9 @@ import { safeClose, sleep } from "../lib/browserClient.js";
 import { logger } from "../lib/logger.js";
 import {
   cleanPortalUrl,
+  detectPropertyType,
   isBlockedPage,
+  isCommercialListing,
   isWithinPriceRange,
   parseAreaFloat,
   parseBrlNumber,
@@ -18,7 +20,7 @@ const PLACEHOLDER_IMG_RE = /notfound|no-photo|placeholder|sem-foto/i;
  * Build the canonical Chaves na Mão search URL for Campinas/SP sorted by newest (or:6).
  */
 export function buildChavesNaMaoUrl({ mode, minPrice, maxPrice, page = 1 }) {
-  const txSlug = mode === "rent" ? "casas-para-alugar" : "casas-a-venda";
+  const txSlug = mode === "rent" ? "imoveis-para-alugar" : "casas-a-venda";
   const filtroParts = [];
   if (minPrice) filtroParts.push(`pmin:${minPrice}`);
   if (maxPrice) filtroParts.push(`pmax:${maxPrice}`);
@@ -147,6 +149,7 @@ function buildItem({
   return {
     canonicalUrl,
     originalUrl,
+    propertyType: detectPropertyType({ title: title || "", url: canonicalUrl }),
     title: title || null,
     addressRaw: [street, neighborhood, `${city}, ${state}`]
       .filter(Boolean)
@@ -174,7 +177,7 @@ function buildItem({
  */
 export function parseChavesNaMaoListings(
   { ldBlocks = [], domCards = [] },
-  { minPrice, maxPrice, now = new Date() }
+  { mode = "sale", minPrice, maxPrice, now = new Date() }
 ) {
   const domByCleanUrl = new Map();
   for (const card of domCards) {
@@ -214,6 +217,17 @@ export function parseChavesNaMaoListings(
     if (seen.has(canonicalUrl)) continue;
 
     const extra = domByCleanUrl.get(canonicalUrl) || {};
+    const title = (offer.name || extra.title || "").trim() || null;
+    if (
+      mode === "rent" &&
+      isCommercialListing({
+        title: title || "",
+        url: canonicalUrl,
+        additionalType: itemOffered["@type"] || "",
+      })
+    ) {
+      continue;
+    }
     const price = parseBrlNumber(
       offer.price ?? offer.offers?.price ?? extra.priceText
     );
@@ -265,6 +279,12 @@ export function parseChavesNaMaoListings(
 
   if (results.length === 0 && domByCleanUrl.size > 0) {
     for (const [canonicalUrl, card] of domByCleanUrl.entries()) {
+      if (
+        mode === "rent" &&
+        isCommercialListing({ title: card.title || "", url: canonicalUrl })
+      ) {
+        continue;
+      }
       const price = parseBrlNumber(card.priceText);
       if (!isWithinPriceRange(price, minPrice, maxPrice)) continue;
       const { city, state } = parseCityState(card.locationText);
@@ -425,6 +445,7 @@ export async function scrapeChavesNaMao({
       }
 
       const parsed = parseChavesNaMaoListings(pageData, {
+        mode,
         minPrice,
         maxPrice,
       });

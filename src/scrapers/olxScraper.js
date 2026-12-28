@@ -2,7 +2,9 @@ import { safeClose, sleep } from "../lib/browserClient.js";
 import { logger } from "../lib/logger.js";
 import {
   cleanPortalUrl,
+  detectPropertyType,
   isBlockedPage,
+  isCommercialListing,
   isWithinPriceRange,
   parseAreaFloat,
   parseBrlNumber,
@@ -11,10 +13,11 @@ import {
 } from "../lib/parsers.js";
 
 export function buildOlxUrl({ mode, minPrice, maxPrice, page = 1 }) {
-  const txSlug = mode === "rent" ? "aluguel" : "venda";
-  const url = new URL(
-    `https://www.olx.com.br/imoveis/${txSlug}/casas/estado-sp/campinas`
-  );
+  const path =
+    mode === "rent"
+      ? "https://www.olx.com.br/imoveis/aluguel/estado-sp/campinas"
+      : "https://www.olx.com.br/imoveis/venda/casas/estado-sp/campinas";
+  const url = new URL(path);
   if (minPrice) url.searchParams.set("ps", String(minPrice));
   if (maxPrice) url.searchParams.set("pe", String(maxPrice));
   url.searchParams.set("sf", "1");
@@ -22,9 +25,22 @@ export function buildOlxUrl({ mode, minPrice, maxPrice, page = 1 }) {
   return url.toString();
 }
 
-export function normalizeOlxRawCard(raw, { minPrice, maxPrice, now = new Date() }) {
+export function normalizeOlxRawCard(
+  raw,
+  { mode = "sale", minPrice, maxPrice, now = new Date() }
+) {
   const canonicalUrl = cleanPortalUrl(raw.href);
   if (!canonicalUrl) return null;
+
+  if (mode === "rent") {
+    if (isCommercialListing({ title: raw.title, url: canonicalUrl })) {
+      return null;
+    }
+    const titleLow = (raw.title || "").toLowerCase();
+    if (/\b[àa]\s*venda\b/.test(titleLow) && !/alug/.test(titleLow)) {
+      return null;
+    }
+  }
 
   const price = parseBrlNumber(raw.priceText);
   if (!isWithinPriceRange(price, minPrice, maxPrice)) return null;
@@ -68,6 +84,7 @@ export function normalizeOlxRawCard(raw, { minPrice, maxPrice, now = new Date() 
   return {
     canonicalUrl,
     originalUrl: raw.href,
+    propertyType: detectPropertyType({ title: raw.title, url: canonicalUrl }),
     title: raw.title || null,
     addressRaw: location || raw.title || "Campinas, SP",
     neighborhood,
@@ -163,7 +180,7 @@ export async function scrapeOlx({
       pagesScraped++;
       let addedOnPage = 0;
       for (const raw of pageData.cards) {
-        const normalized = normalizeOlxRawCard(raw, { minPrice, maxPrice });
+        const normalized = normalizeOlxRawCard(raw, { mode, minPrice, maxPrice });
         if (!normalized || seen.has(normalized.canonicalUrl)) continue;
         seen.add(normalized.canonicalUrl);
         items.push(normalized);

@@ -173,3 +173,39 @@ export function isBlockedPage(title = "", bodyText = "", status = 200) {
     `${title} ${bodyText.slice(0, 600)}`
   );
 }
+
+const COMMERCIAL_RE =
+  /\b(sala\s*comercial|sala\s*\/\s*conjunto|im[oó]vel\s*comercial|ponto\s*comercial|pr[eé]dio\s*comercial|loja|galp[aã]o|barrac[aã]o|consult[oó]rio|escrit[oó]rio|terreno|lote|ch[aá]cara\s*comercial|garagem\s*comercial|sobreloja)\b/i;
+
+const KITNET_RE =
+  /\b(kitnet|kitinete|quitinete|conjugado|studio|loft|flat)\b/i;
+const APARTMENT_RE =
+  /\b(apartamento|apto|ap|cobertura|edif[ií]cio|ed\.?)\b/i;
+const HOUSE_RE = /\b(casa|sobrado|village|vilage|resid[eê]ncia)\b/i;
+
+export function isCommercialListing({ title = "", url = "", additionalType = "" } = {}) {
+  const combined = `${title} ${url}`;
+  if (/\/lancamentos\//i.test(url)) return true;
+  if (COMMERCIAL_RE.test(combined)) return true;
+  if (
+    /schema\.org\/Place/i.test(additionalType) &&
+    !KITNET_RE.test(combined) &&
+    !APARTMENT_RE.test(combined) &&
+    !HOUSE_RE.test(combined)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function detectPropertyType({ title = "", url = "", additionalType = "" } = {}) {
+  const normalized = `${title} ${url}`.toLowerCase();
+  if (KITNET_RE.test(normalized)) return "kitnet";
+  if (/schema\.org\/Apartment/i.test(additionalType) || APARTMENT_RE.test(normalized)) {
+    return "apartment";
+  }
+  if (/schema\.org\/House/i.test(additionalType) || HOUSE_RE.test(normalized)) {
+    return "house";
+  }
+  return "other";
+}
