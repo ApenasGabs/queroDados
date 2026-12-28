@@ -1,0 +1,49 @@
+name: querodados
+
+services:
+  querodados:
+    container_name: querodados
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: querodados:latest
+    network_mode: bridge
+    restart: unless-stopped
+    ports:
+      - "3014:3014"
+    environment:
+      - NODE_ENV=production
+      - PORT=3014
+      - TZ=America/Sao_Paulo
+    env_file:
+      - /DATA/AppData/querodados/.env
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3014/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: querodados
+  description:
+    en_us: Autonomous Campinas real estate scraper worker (OLX, ZAP, VivaReal) using Dell Browserless CDP.
+    pt_br: Worker de coleta de imóveis em Campinas (Compra e Aluguel — OLX, ZAP e VivaReal) via Browserless do Dell.
+  tagline:
+    en_us: QueroCasa Scraper Worker
+    pt_br: Coletor de Imóveis do QueroCasa
+  developer: Gabriel Rodrigues
+  author: Kraken
+  icon: https://cdn-icons-png.flaticon.com/512/2910/2910768.png
+  thumbnail: https://cdn-icons-png.flaticon.com/512/2910/2910768.png
+  title:
+    en_us: QueroDados Worker
+    pt_br: QueroDados Worker
+  category: Utilities
+  port_map: "3014"
