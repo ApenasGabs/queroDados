@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   cleanPortalUrl,
+  detectPropertyType,
   isBlockedPage,
+  isCommercialListing,
   parseAreaFloat,
   parseBrlNumber,
   parseRelativePtDate,
@@ -55,6 +57,132 @@ describe("parsers", () => {
     expect(isBlockedPage("Attention Required! | Cloudflare", "", 403)).toBe(true);
     expect(isBlockedPage("Casas à venda - Campinas | OLX", "3 filtros", 200)).toBe(false);
   });
+
+  it("classifies residential property types and filters commercial listings", () => {
+    expect(
+      detectPropertyType({ title: "Apartamento 72 m² no Taquaral" })
+    ).toBe("apartment");
+    expect(
+      detectPropertyType({ title: "Kitnet mobiliada em Barão Geraldo" })
+    ).toBe("kitnet");
+    expect(
+      detectPropertyType({ title: "Studio novo no Cambuí" })
+    ).toBe("kitnet");
+    expect(
+      detectPropertyType({
+        title: "Imóvel para alugar",
+        additionalType: "https://schema.org/House",
+      })
+    ).toBe("house");
+
+    expect(
+      isCommercialListing({
+        title: "Sala/Conjunto para alugar com 62 m²",
+        additionalType: "https://schema.org/Place",
+      })
+    ).toBe(true);
+    expect(
+      isCommercialListing({
+        title: "EVIDENCE",
+        url: "https://sp.olx.com.br/grande-campinas/lancamentos/evidence-1563436321",
+      })
+    ).toBe(true);
+    expect(
+      isCommercialListing({
+        title: "Apartamento 2 quartos no Centro",
+        additionalType: "https://schema.org/Apartment",
+      })
+    ).toBe(false);
+    // Residential false-positive guards
+    expect(
+      isCommercialListing({
+        title: "Casa com terreno amplo de 400m²",
+        additionalType: "SingleFamilyResidence",
+      })
+    ).toBe(false);
+    expect(
+      isCommercialListing({
+        title: "Apartamento com escritório e varanda",
+        additionalType: "Apartment",
+      })
+    ).toBe(false);
+    expect(
+      detectPropertyType({
+        title: "Casa estilo loft com 3 quartos",
+        additionalType: "https://schema.org/House",
+      })
+    ).toBe("house");
+    expect(
+      detectPropertyType({
+        title: "Casa pronta, apto a financiar",
+      })
+    ).toBe("house");
+    expect(
+      detectPropertyType({
+        title: "Imóvel residencial",
+        additionalType: "SingleFamilyResidence",
+      })
+    ).toBe("house");
+    // Integrated rent commercial filter checks
+    expect(
+      normalizeOlxRawCard(
+        {
+          href: "https://sp.olx.com.br/grande-campinas/imoveis/sala-comercial-centro-123",
+          title: "Sala comercial no Centro",
+          priceText: "R$ 2.000",
+        },
+        { mode: "rent", minPrice: 1000, maxPrice: 4000 }
+      )
+    ).toBeNull();
+    expect(
+      parseGrupoZapJsonLd(
+        [
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              {
+                item: {
+                  name: "Sala/Conjunto para alugar em Centro, Campinas",
+                  additionalType: "https://schema.org/Place",
+                  url: "https://www.vivareal.com.br/imovel/sala-comercial-centro-id-1/",
+                  offers: { price: 2200 },
+                },
+              },
+              {
+                item: {
+                  name: "Apartamento para alugar em Centro, Campinas",
+                  additionalType: "https://schema.org/Apartment",
+                  url: "https://www.vivareal.com.br/imovel/apto-centro-id-2/",
+                  offers: { price: 2200 },
+                },
+              },
+            ],
+          },
+        ],
+        {},
+        { mode: "rent", minPrice: 1000, maxPrice: 4000 }
+      )
+    ).toHaveLength(1);
+    expect(
+      parseChavesNaMaoListings(
+        {
+          domCards: [
+            {
+              href: "https://www.chavesnamao.com.br/imovel/sala-comercial-sp-campinas/id-1/",
+              title: "Sala comercial para alugar no Cambuí",
+              priceText: "R$ 2.000",
+            },
+            {
+              href: "https://www.chavesnamao.com.br/imovel/kitnet-sp-campinas/id-2/",
+              title: "Kitnet para alugar no Centro",
+              priceText: "R$ 1.400",
+            },
+          ],
+        },
+        { mode: "rent", minPrice: 1000, maxPrice: 4000 }
+      ).map((x) => x.propertyType)
+    ).toEqual(["kitnet"]);
+  });
 });
 
 describe("olxScraper", () => {
@@ -76,7 +204,8 @@ describe("olxScraper", () => {
       minPrice: 1000,
       maxPrice: 4000,
     });
-    expect(rentUrl).toContain("/aluguel/casas/estado-sp/campinas");
+    expect(rentUrl).toContain("/imoveis/aluguel/estado-sp/campinas");
+    expect(rentUrl).not.toContain("/casas/");
     expect(rentUrl).toContain("sf=1");
   });
 
@@ -130,9 +259,9 @@ describe("grupoZapScraper", () => {
       minPrice: 1000,
       maxPrice: 4000,
     });
-    expect(zapRentUrl).toContain("zapimoveis.com.br/aluguel/casas/sp+campinas/");
+    expect(zapRentUrl).toContain("zapimoveis.com.br/aluguel/imoveis/sp+campinas/");
     expect(zapRentUrl).toContain("transacao=aluguel");
-    expect(zapRentUrl).toContain("tipos=casa_residencial");
+    expect(zapRentUrl).not.toContain("tipos=casa_residencial");
     expect(zapRentUrl).toContain("precoMinimo=1000");
     expect(zapRentUrl).toContain("precoMaximo=4000");
     expect(zapRentUrl).toContain("ordem=MOST_RECENT");
@@ -143,7 +272,8 @@ describe("grupoZapScraper", () => {
       minPrice: 1000,
       maxPrice: 4000,
     });
-    expect(vrUrl).toContain("vivareal.com.br/aluguel/sp/campinas/casa_residencial/");
+    expect(vrUrl).toContain("vivareal.com.br/aluguel/sp/campinas/");
+    expect(vrUrl).not.toContain("casa_residencial");
     expect(vrUrl).toContain("precoMaximo=4000");
     expect(vrUrl).toContain("ordem=MOST_RECENT");
   });
@@ -431,7 +561,7 @@ describe("chavesNaMaoScraper", () => {
       maxPrice: 4000,
     });
     expect(rentUrl).toBe(
-      "https://www.chavesnamao.com.br/casas-para-alugar/sp-campinas/?filtro=pmin:1000,pmax:4000,or:6"
+      "https://www.chavesnamao.com.br/imoveis-para-alugar/sp-campinas/?filtro=pmin:1000,pmax:4000,or:6"
     );
   });
 
@@ -528,6 +658,7 @@ describe("chavesNaMaoScraper", () => {
         "https://www.chavesnamao.com.br/imovel/casa-para-alugar-3-quartos-com-garagem-sp-campinas-jardim-san-diego-150m2-RS3200/id-50186056",
       originalUrl:
         "https://www.chavesnamao.com.br/imovel/casa-para-alugar-3-quartos-com-garagem-sp-campinas-jardim-san-diego-150m2-RS3200/id-50186056/",
+      propertyType: "house",
       title:
         "Casa com 3 quartos para alugar na Rua Professor Estevan Guedes, Jardim San Diego, Campinas",
       addressRaw:

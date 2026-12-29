@@ -2,7 +2,9 @@ import { safeClose, sleep } from "../lib/browserClient.js";
 import { logger } from "../lib/logger.js";
 import {
   cleanPortalUrl,
+  detectPropertyType,
   isBlockedPage,
+  isCommercialListing,
   isWithinPriceRange,
   parseAreaFloat,
   parseBrlNumber,
@@ -17,9 +19,11 @@ const PORTAL_ORIGINS = {
 export function buildGrupoZapUrl({ source, mode, minPrice, maxPrice, page = 1 }) {
   const tx = mode === "rent" ? "aluguel" : "venda";
   if (source === "vivareal") {
-    const url = new URL(
-      `https://www.vivareal.com.br/${tx}/sp/campinas/casa_residencial/`
-    );
+    const path =
+      mode === "rent"
+        ? `https://www.vivareal.com.br/${tx}/sp/campinas/`
+        : `https://www.vivareal.com.br/${tx}/sp/campinas/casa_residencial/`;
+    const url = new URL(path);
     url.searchParams.set("transacao", tx);
     if (minPrice) url.searchParams.set("precoMinimo", String(minPrice));
     if (maxPrice) url.searchParams.set("precoMaximo", String(maxPrice));
@@ -28,11 +32,15 @@ export function buildGrupoZapUrl({ source, mode, minPrice, maxPrice, page = 1 })
     return url.toString();
   }
 
-  const url = new URL(
-    `https://www.zapimoveis.com.br/${tx}/casas/sp+campinas/`
-  );
+  const path =
+    mode === "rent"
+      ? `https://www.zapimoveis.com.br/${tx}/imoveis/sp+campinas/`
+      : `https://www.zapimoveis.com.br/${tx}/casas/sp+campinas/`;
+  const url = new URL(path);
   url.searchParams.set("transacao", tx);
-  url.searchParams.set("tipos", "casa_residencial");
+  if (mode !== "rent") {
+    url.searchParams.set("tipos", "casa_residencial");
+  }
   if (minPrice) url.searchParams.set("precoMinimo", String(minPrice));
   if (maxPrice) url.searchParams.set("precoMaximo", String(maxPrice));
   url.searchParams.set("ordem", "MOST_RECENT");
@@ -131,7 +139,7 @@ export function extractGrupoZapApiExtras(apiPayload, source = "zap") {
 export function parseGrupoZapJsonLd(
   ldBlocks,
   domExtrasByRawUrl = {},
-  { minPrice, maxPrice, now = new Date(), apiExtrasByUrl = {} }
+  { mode = "sale", minPrice, maxPrice, now = new Date(), apiExtrasByUrl = {} }
 ) {
   const flatBlocks = flattenJsonLdBlocks(ldBlocks);
   const itemList = flatBlocks.find((b) => b["@type"] === "ItemList");
@@ -149,6 +157,18 @@ export function parseGrupoZapJsonLd(
     const canonicalUrl = cleanPortalUrl(item.url || item.offers?.url);
     if (!canonicalUrl) continue;
 
+    const title = item.name || item.keywords || null;
+    if (
+      mode === "rent" &&
+      isCommercialListing({
+        title: title || "",
+        url: canonicalUrl,
+        additionalType: item.additionalType || "",
+      })
+    ) {
+      continue;
+    }
+
     const price = parseBrlNumber(
       item.offers?.price ??
         item.offers?.potentialAction?.priceSpecification?.price
@@ -157,7 +177,6 @@ export function parseGrupoZapJsonLd(
 
     const extra = normalizedExtras[canonicalUrl] || {};
     const apiExtra = normalizedApiExtras[canonicalUrl] || {};
-    const title = item.name || item.keywords || null;
     const neighborhood =
       extra.neighborhood ||
       apiExtra.neighborhood ||
@@ -187,6 +206,11 @@ export function parseGrupoZapJsonLd(
     results.push({
       canonicalUrl,
       originalUrl: item.url || canonicalUrl,
+      propertyType: detectPropertyType({
+        title: title || "",
+        url: canonicalUrl,
+        additionalType: item.additionalType || "",
+      }),
       title,
       addressRaw: [street, neighborhood, "Campinas, SP"]
         .filter(Boolean)
@@ -418,6 +442,7 @@ export async function scrapeGrupoZap({
       }
 
       const parsed = parseGrupoZapJsonLd(pageData.ldBlocks, pageData.domExtras, {
+        mode,
         minPrice,
         maxPrice,
         apiExtrasByUrl: latestApiExtras,
